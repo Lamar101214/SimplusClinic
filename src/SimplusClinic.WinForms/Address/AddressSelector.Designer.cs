@@ -1,4 +1,5 @@
-﻿
+﻿#nullable enable
+
 namespace SimplusClinic.WinForms;
 
 partial class AddressSelector

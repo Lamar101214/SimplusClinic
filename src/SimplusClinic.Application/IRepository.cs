@@ -11,10 +11,25 @@ public interface IRepository<T> where T : Entity
     Task<int> SaveAsync(T entity, CancellationToken ct = default);
 }
 
-public interface IAppointmentRepository : IRepository<Appointment>
+
+public interface IAppointmentRepository
+    : IRepository<Appointment>
 {
-    // Checks if the proposed appointment overlaps with any existing bookings
-    Task<ConflictResult> CheckConflictAsync(Appointment appointment, CancellationToken ct = default);
+    // Check appointment scheduling conflicts
+    Task<ConflictResult> CheckConflictAsync(
+        Appointment appointment,
+        CancellationToken ct = default);
+
+    // Retrieve overdue appointments
+    Task<IReadOnlyList<Appointment>>
+        GetOverdueAppointmentsAsync(
+            CancellationToken ct = default);
+
+    // Confirm the outcome of an overdue appointment
+    Task<int> ConfirmOutcomeAsync(
+        Appointment appointment,
+        string outcome,
+        CancellationToken ct = default);
 }
 
 public interface IOverviewRepository

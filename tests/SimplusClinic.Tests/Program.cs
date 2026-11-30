@@ -135,6 +135,23 @@ sealed class FakeAppointments : IAppointmentRepository
 
     public Task<IReadOnlyList<Appointment>> SearchAsync(SearchCriteria c, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<Appointment>>([]);
+    public Task<IReadOnlyList<Appointment>> GetOverdueAppointmentsAsync(
+    CancellationToken ct = default)
+    {
+        return Task.FromResult<IReadOnlyList<Appointment>>(
+            Array.Empty<Appointment>());
+    }
+
+    public Task<int> ConfirmOutcomeAsync(
+        Appointment appointment,
+        string outcome,
+        CancellationToken ct = default)
+    {
+        appointment.Status = outcome;
+
+        return Task.FromResult(appointment.Id);
+    }
+
 }
 
 // End-to-end SQL Server integration tests verifying stored procedures, triggers, concurrency, and temporal history

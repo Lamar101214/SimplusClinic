@@ -55,7 +55,7 @@ public sealed class OverviewRepository : IOverviewRepository
             [DatabaseHelper.P("@day", SqlDbType.Date, day.Date)],
             ct))[0];
 
-    // Loads all appointments scheduled within the 24-hour window of the specified date, ordered chronologically
+    // Loads appointments starting on the selected date, plus any active scheduled visits spanning into that day
     public async Task<IReadOnlyList<Appointment>> ScheduleAsync(DateTime day, CancellationToken ct = default)
         => await DatabaseHelper.QueryAsync("""
             SELECT
@@ -65,7 +65,8 @@ public sealed class OverviewRepository : IOverviewRepository
             FROM dbo.Appointments a
             JOIN dbo.Patients p ON p.Id = a.PatientId
             JOIN dbo.Doctors d ON d.Id = a.DoctorId
-            WHERE a.StartAt >= @day AND a.StartAt < DATEADD(day, 1, @day)
+            WHERE (a.StartAt >= @day AND a.StartAt < DATEADD(day, 1, @day))
+               OR (a.Status = N'Scheduled' AND a.StartAt < @day AND a.EndAt > @day)
             ORDER BY a.StartAt, a.Id;
             """,
             AppointmentRepository.Map,

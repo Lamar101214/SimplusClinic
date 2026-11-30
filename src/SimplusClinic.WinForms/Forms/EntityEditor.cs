@@ -260,11 +260,14 @@ internal sealed class EntityEditor<T> : Form where T : Entity
                 combo.Items.AddRange(
                     spec.Kind == FieldKind.Gender
                         ? ["Female", "Male", "Other", "Prefer not to say"]
-                        : ["Scheduled", "Completed", "Cancelled"]);
+                        : ["Scheduled", "Completed", "Cancelled", "No-show"]);
+
+                if (spec.Kind == FieldKind.Status)
+                    combo.DropDownStyle = ComboBoxStyle.DropDownList;
 
                 if (value is string selectedValue)
                 {
-                    if (!combo.Items.Contains(selectedValue))
+                    if (spec.Kind != FieldKind.Status && !combo.Items.Contains(selectedValue))
                         combo.Items.Add(selectedValue);
 
                     combo.SelectedItem = selectedValue;
@@ -323,8 +326,9 @@ internal sealed class EntityEditor<T> : Form where T : Entity
     }
 
     // Extracts values from all UI controls and writes them back onto the bound domain entity
-    private void ReadInputs()
+    private void ReadInputs(T? target = null)
     {
+        target ??= entity;
         foreach (var spec in EditorFields.For(typeof(T)))
         {
             Control input = inputs[spec.Property];
@@ -345,7 +349,12 @@ internal sealed class EntityEditor<T> : Form where T : Entity
             {
                 DateTimePicker d => spec.Kind == FieldKind.Date
                     ? d.Value.Date
-                    : new DateTime(d.Value.Year, d.Value.Month, d.Value.Day, d.Value.Hour, d.Value.Minute, 0),
+                    : entity is Appointment && typeof(T).GetProperty(spec.Property)!.GetValue(entity) is DateTime originalDate
+                        && d.Value.Year == originalDate.Year && d.Value.Month == originalDate.Month
+                        && d.Value.Day == originalDate.Day && d.Value.Hour == originalDate.Hour
+                        && d.Value.Minute == originalDate.Minute
+                        ? originalDate
+                        : new DateTime(d.Value.Year, d.Value.Month, d.Value.Day, d.Value.Hour, d.Value.Minute, 0),
 
                 ComboBox c when spec.Kind is FieldKind.Patient or FieldKind.Doctor
                     => (c.SelectedItem as LookupItem)?.Id ?? 0,
@@ -355,7 +364,45 @@ internal sealed class EntityEditor<T> : Form where T : Entity
                 _ => input.Text.Trim()
             };
 
-            typeof(T).GetProperty(spec.Property)!.SetValue(entity, value);
+            typeof(T).GetProperty(spec.Property)!.SetValue(target, value);
+        }
+    }
+
+    private Appointment ReadAppointmentDraft(Appointment original)
+    {
+        var draft = new Appointment
+        {
+            Id = original.Id,
+            Version = original.Version.ToArray(),
+            PatientName = original.PatientName,
+            DoctorName = original.DoctorName
+        };
+        ReadInputs((T)(object)draft);
+        return draft;
+    }
+
+    private static bool IsOutcome(string status)
+        => status is "Completed" or "No-show";
+
+    private static void ValidateAppointmentEdit(Appointment original, Appointment draft)
+    {
+        if (draft.Status is not ("Scheduled" or "Completed" or "Cancelled" or "No-show"))
+            throw new ValidationException("Select a valid appointment status.");
+
+        if (original.Id == 0 && IsOutcome(draft.Status))
+            throw new ValidationException("Save the appointment before confirming its outcome.");
+
+        if (original.Id > 0 && IsOutcome(original.Status))
+            throw new ValidationException("Resolved appointments cannot be edited here.");
+
+        if (IsOutcome(draft.Status))
+        {
+            if (!AppointmentRules.CanConfirmOutcome(original))
+                throw new ValidationException("Only an ended, scheduled appointment can be confirmed.");
+
+            if (draft.PatientId != original.PatientId || draft.DoctorId != original.DoctorId
+                || draft.StartAt != original.StartAt || draft.EndAt != original.EndAt)
+                throw new ValidationException("Do not change appointment details while confirming its outcome.");
         }
     }
 
@@ -389,9 +436,17 @@ internal sealed class EntityEditor<T> : Form where T : Entity
 
         try
         {
-            ReadInputs();
+            var draft = ReadAppointmentDraft(appointment);
+            ValidateAppointmentEdit(appointment, draft);
 
-            var result = await services.Appointments.CheckConflictAsync(appointment, check.Token);
+            if (IsOutcome(draft.Status))
+            {
+                status.Text = "Ready to confirm appointment outcome.";
+                status.ForeColor = Theme.Success;
+                return;
+            }
+
+            var result = await services.Appointments.CheckConflictAsync(draft, check.Token);
 
             // Discard stale results if inputs changed while the query was in flight
             if (current != generation || IsDisposed)
@@ -404,7 +459,7 @@ internal sealed class EntityEditor<T> : Form where T : Entity
         {
             // Ignore superseded schedule checks
         }
-        catch (ClinicException ex)
+        catch (Exception ex) when (ex is ClinicException or ValidationException)
         {
             if (!IsDisposed && current == generation)
             {
@@ -432,13 +487,23 @@ internal sealed class EntityEditor<T> : Form where T : Entity
 
         try
         {
-            ReadInputs();
+            T candidate = entity;
+            if (entity is Appointment original)
+            {
+                var draft = ReadAppointmentDraft(original);
+                ValidateAppointmentEdit(original, draft);
+                candidate = (T)(object)draft;
+            }
+            else
+            {
+                ReadInputs();
+            }
 
             var validationResults = new List<ValidationResult>();
-            var validationContext = new ValidationContext(entity);
+            var validationContext = new ValidationContext(candidate);
 
             bool isValid = Validator.TryValidateObject(
-                entity,
+                candidate,
                 validationContext,
                 validationResults,
                 validateAllProperties: true);
@@ -462,7 +527,24 @@ internal sealed class EntityEditor<T> : Form where T : Entity
                 return;
             }
 
-            await service.SaveAsync(entity, lifetime.Token);
+            if (entity is Appointment existing && candidate is Appointment edited
+                && IsOutcome(edited.Status))
+            {
+                await services.Appointments.ConfirmOutcomeAsync(
+                    existing, edited.Status, lifetime.Token);
+            }
+            else
+            {
+                await service.SaveAsync(candidate, lifetime.Token);
+                if (entity is Appointment saved && candidate is Appointment updated)
+                {
+                    saved.PatientId = updated.PatientId;
+                    saved.DoctorId = updated.DoctorId;
+                    saved.StartAt = updated.StartAt;
+                    saved.EndAt = updated.EndAt;
+                    saved.Status = updated.Status;
+                }
+            }
 
             saving = false;
             DialogResult = DialogResult.OK;

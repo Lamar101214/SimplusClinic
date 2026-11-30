@@ -9,20 +9,36 @@ internal sealed class MainForm : Form
     private readonly Panel content = new() { Dock = DockStyle.Fill };
     private readonly Label time = Theme.Label("", 10, Theme.Muted);
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 1000 };
+
+    // Polls every minute for overdue appointments requiring staff outcome confirmation
+    private readonly System.Windows.Forms.Timer appointmentTimer = new() { Interval = 60000 };
+    private readonly AppointmentMonitorService appointmentMonitor;
+
     private readonly List<Button> navigation = [];
 
+    private readonly AppServices services;
     private readonly AuthenticationService auth;
     private readonly LoginSession session;
+
     private bool closingSession;
     private bool allowClose;
+    private bool checkingAppointments;
+
+    private DateTime nextMonitorErrorNotice = DateTime.MinValue;
 
     // Signals Program.cs whether the user logged out (re-open LoginForm) or exited the application
     public bool ReturnToLogin { get; private set; }
 
-    public MainForm(AppServices services, AuthenticationService auth, LoginSession session)
+    public MainForm(
+        AppServices services,
+        AuthenticationService auth,
+        LoginSession session)
     {
+        this.services = services;
         this.auth = auth;
         this.session = session;
+
+        appointmentMonitor = new AppointmentMonitorService(services.Appointments);
 
         Theme.Apply(this);
         Text = "Simplus Clinic";
@@ -97,8 +113,8 @@ internal sealed class MainForm : Form
         });
         logout.Size = new Size(184, 42);
         logout.BackColor = Theme.Elevated;
-        nav.Controls.Add(logout);
 
+        nav.Controls.Add(logout);
         sidebar.Controls.Add(nav);
 
         // Top custom title bar displaying active user identity, live clock, and window controls
@@ -126,11 +142,18 @@ internal sealed class MainForm : Form
         close.BackColor = Theme.Elevated;
 
         var maximize = Theme.Button("□", (_, _) =>
-            WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized);
+        {
+            WindowState = WindowState == FormWindowState.Maximized
+                ? FormWindowState.Normal
+                : FormWindowState.Maximized;
+        });
         maximize.Width = 42;
         maximize.BackColor = Theme.Elevated;
 
-        var minimize = Theme.Button("−", (_, _) => WindowState = FormWindowState.Minimized);
+        var minimize = Theme.Button("−", (_, _) =>
+        {
+            WindowState = FormWindowState.Minimized;
+        });
         minimize.Width = 42;
         minimize.BackColor = Theme.Elevated;
 
@@ -156,24 +179,192 @@ internal sealed class MainForm : Form
         Controls.Add(sidebar);
 
         // Update the header clock every second and automatically log out once the session token expires
-        clock.Tick += (_, _) => time.Text = DateTime.Now.ToString("ddd, dd MMM  •  HH:mm");
         clock.Tick += (_, _) =>
         {
-            if (!closingSession && session.ExpiresAtUtc <= DateTime.UtcNow && OwnedForms.Length == 0)
+            time.Text = DateTime.Now.ToString("ddd, dd MMM  •  HH:mm");
+        };
+
+        clock.Tick += (_, _) =>
+        {
+            if (!closingSession
+                && session.ExpiresAtUtc <= DateTime.UtcNow
+                && OwnedForms.Length == 0)
             {
                 ReturnToLogin = true;
                 Close();
             }
         };
+
         clock.Start();
         time.Text = DateTime.Now.ToString("ddd, dd MMM  •  HH:mm");
 
-        // Open the Overview dashboard by default on startup
-        Shown += (_, _) => navigation[0].PerformClick();
+        // Trigger periodic checks for overdue appointments needing staff confirmation
+        appointmentTimer.Tick += async (_, _) =>
+        {
+            await CheckOverdueAppointmentsAsync();
+        };
+
+        // Open the Overview dashboard on startup, then begin background overdue appointment monitoring
+        Shown += async (_, _) =>
+        {
+            navigation[0].PerformClick();
+            appointmentTimer.Start();
+            await CheckOverdueAppointmentsAsync();
+        };
+
         FormClosing += EndSessionAsync;
     }
 
-    // Intercepts window closing to asynchronously revoke the server session before exiting
+    // Prompts staff to confirm the outcome of any overdue appointment when the main window is active and unobstructed
+    private async Task CheckOverdueAppointmentsAsync()
+    {
+        if (closingSession
+            || IsDisposed
+            || Disposing
+            || checkingAppointments
+            || !Enabled
+            || OwnedForms.Length > 0
+            || Form.ActiveForm != this
+            || WindowState == FormWindowState.Minimized
+            || session.ExpiresAtUtc <= DateTime.UtcNow)
+        {
+            return;
+        }
+
+        checkingAppointments = true;
+        Appointment? appointment = null;
+
+        try
+        {
+            appointment = await appointmentMonitor.GetNextAppointmentAsync();
+
+            // Re-verify window state after the async query in case a modal dialog opened or the form minimized
+            if (appointment is null
+                || closingSession
+                || IsDisposed
+                || Disposing
+                || !Enabled
+                || OwnedForms.Length > 0
+                || Form.ActiveForm != this
+                || WindowState == FormWindowState.Minimized
+                || session.ExpiresAtUtc <= DateTime.UtcNow)
+            {
+                return;
+            }
+
+            using var dialog = new AppointmentConfirmationForm(appointment);
+            var result = dialog.ShowDialog(this);
+
+            if (closingSession
+                || IsDisposed
+                || session.ExpiresAtUtc <= DateTime.UtcNow)
+            {
+                return;
+            }
+
+            // Closing or dismissing the prompt snoozes the reminder for later
+            if (result != DialogResult.OK)
+            {
+                appointmentMonitor.RemindLater(appointment.Id);
+                return;
+            }
+
+            switch (dialog.SelectedOutcome)
+            {
+                case "Completed":
+                    await appointmentMonitor.ConfirmAsync(appointment, "Completed");
+
+                    if (!closingSession && !IsDisposed)
+                        RefreshAppointmentViews();
+
+                    break;
+
+                case "No-show":
+                    await appointmentMonitor.ConfirmAsync(appointment, "No-show");
+
+                    if (!closingSession && !IsDisposed)
+                        RefreshAppointmentViews();
+
+                    break;
+
+                case "Reschedule":
+                    appointmentMonitor.RemindLater(appointment.Id);
+
+                    if (!closingSession && !IsDisposed)
+                    {
+                        OpenAppointmentsPage();
+
+                        if (content.Controls.Count > 0 &&
+                            content.Controls[0] is EntityPage<Appointment> appointmentPage)
+                        {
+                            await appointmentPage.RescheduleAsync(appointment);
+                        }
+                    }
+
+                    break;
+
+                default:
+                    appointmentMonitor.RemindLater(appointment.Id, 15);
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Monitoring was cancelled during shutdown
+        }
+        catch (Exception ex)
+        {
+            if (appointment is not null)
+                appointmentMonitor.RemindLater(appointment.Id, 1);
+
+            System.Diagnostics.Debug.WriteLine(ex);
+
+            // Throttle monitoring error popups to at most once every 5 minutes
+            if (!closingSession
+                && !IsDisposed
+                && Form.ActiveForm == this
+                && DateTime.Now >= nextMonitorErrorNotice)
+            {
+                nextMonitorErrorNotice = DateTime.Now.AddMinutes(5);
+
+                MessageBox.Show(
+                    this,
+                    "The appointment operation could not be completed. Refresh and try again.",
+                    "Appointment monitoring",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            checkingAppointments = false;
+        }
+    }
+
+    // Reloads the currently visible view if it displays appointment statuses (Dashboard or Appointments list)
+    private void RefreshAppointmentViews()
+    {
+        if (closingSession || IsDisposed || content.Controls.Count == 0)
+            return;
+
+        if (content.Controls[0] is DashboardPage)
+        {
+            Switch(new DashboardPage(services));
+        }
+        else if (content.Controls[0] is EntityPage<Appointment>)
+        {
+            Switch(new EntityPage<Appointment>(services, services.Appointments));
+        }
+    }
+
+    // Programmatically switches the active sidebar tab to the Appointments view
+    private void OpenAppointmentsPage()
+    {
+        var button = navigation.FirstOrDefault(b => b.Text == "Appointments");
+        button?.PerformClick();
+    }
+
+    // Intercepts window closing to stop background timers and asynchronously revoke the server session
     private async void EndSessionAsync(object? sender, FormClosingEventArgs e)
     {
         if (allowClose)
@@ -185,7 +376,10 @@ internal sealed class MainForm : Form
 
         closingSession = true;
         Enabled = false;
+
         clock.Stop();
+        appointmentTimer.Stop();
+        appointmentMonitor.Stop();
 
         try
         {
@@ -216,7 +410,12 @@ internal sealed class MainForm : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             clock.Dispose();
+            appointmentTimer.Stop();
+            appointmentTimer.Dispose();
+            appointmentMonitor.Dispose();
+        }
 
         base.Dispose(disposing);
     }
@@ -227,12 +426,15 @@ internal sealed class MainForm : Form
         const int WM_NCHITTEST = 0x84;
         base.WndProc(ref m);
 
-        if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal && (int)m.Result == 1)
+        if (m.Msg == WM_NCHITTEST
+            && WindowState == FormWindowState.Normal
+            && (int)m.Result == 1)
         {
             long packed = m.LParam.ToInt64();
-            var point = PointToClient(new Point(
-                unchecked((short)(packed & 0xffff)),
-                unchecked((short)((packed >> 16) & 0xffff))));
+            var point = PointToClient(
+                new Point(
+                    unchecked((short)(packed & 0xffff)),
+                    unchecked((short)((packed >> 16) & 0xffff))));
 
             bool l = point.X < 7;
             bool r = point.X > ClientSize.Width - 7;

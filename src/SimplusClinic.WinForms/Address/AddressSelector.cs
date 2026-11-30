@@ -34,7 +34,7 @@ public partial class AddressSelector : UserControl
 
     private void RegisterEvents()
     {
-        cmbRegion.SelectedIndexChanged += RegionChanged;
+        cmbRegion.SelectedIndexChanged += OnRegionSelectionChanged;
         cmbProvince.SelectedIndexChanged += ProvinceChanged;
         cmbMunicipality.SelectedIndexChanged += MunicipalityChanged;
         cmbBarangay.SelectedIndexChanged += AddressChanged;
@@ -64,7 +64,7 @@ public partial class AddressSelector : UserControl
         }
     }
 
-    private void RegionChanged(object? sender, EventArgs e)
+    private void OnRegionSelectionChanged(object? sender, EventArgs e)
     {
         if (loading)
             return;
