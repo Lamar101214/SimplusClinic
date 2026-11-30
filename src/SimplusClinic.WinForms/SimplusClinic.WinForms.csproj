@@ -1,3 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><OutputType>WinExe</OutputType><UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting><ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode></PropertyGroup>
-<ItemGroup><ProjectReference Include="../SimplusClinic.Domain/SimplusClinic.Domain.csproj" /><ProjectReference Include="../SimplusClinic.Application/SimplusClinic.Application.csproj" /><ProjectReference Include="../SimplusClinic.Infrastructure/SimplusClinic.Infrastructure.csproj" /></ItemGroup></Project>
+
+	<PropertyGroup>
+		<TargetFramework>net10.0-windows</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<OutputType>WinExe</OutputType>
+		<UseWindowsForms>true</UseWindowsForms>
+		<EnableWindowsTargeting>true</EnableWindowsTargeting>
+		<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+	</PropertyGroup>
+
+	<!-- Project References -->
+	<ItemGroup>
+		<ProjectReference Include="../SimplusClinic.Domain/SimplusClinic.Domain.csproj" />
+		<ProjectReference Include="../SimplusClinic.Application/SimplusClinic.Application.csproj" />
+		<ProjectReference Include="../SimplusClinic.Infrastructure/SimplusClinic.Infrastructure.csproj" />
+	</ItemGroup>
+
+	<!-- Philippine Geographic Location Dataset -->
+	<ItemGroup>
+		<None Update="Resources\psgc.json">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+		</None>
+	</ItemGroup>
+
+</Project>
