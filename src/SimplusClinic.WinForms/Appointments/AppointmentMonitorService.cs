@@ -1,8 +1,7 @@
-﻿
-using SimplusClinic.Application;
+﻿using SimplusClinic.Application;
 using SimplusClinic.Domain;
 
-namespace SimplusClinic.WinForms;
+namespace SimplusClinic.WinForms.Appointments;
 
 internal sealed class AppointmentMonitorService : IDisposable
 {

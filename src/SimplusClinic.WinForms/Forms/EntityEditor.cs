@@ -207,6 +207,14 @@ internal sealed class EntityEditor<T> : Form where T : Entity
     // Instantiates and configures the appropriate WinForms control for a given FieldSpec
     private Control CreateInput(FieldSpec spec, object? value)
     {
+        // Doctors choose from the SQL-backed Philippine directory.
+        if (typeof(T) == typeof(Doctor) && spec.Property == nameof(Doctor.Specialization))
+        {
+            var combo = new SpecializationComboBox();
+            combo.Text = value as string ?? "";
+            return combo;
+        }
+
         if (spec.Kind == FieldKind.Address)
         {
             var selector = new AddressSelector
@@ -294,6 +302,15 @@ internal sealed class EntityEditor<T> : Form where T : Entity
     // Asynchronously populates Patient and Doctor lookup dropdowns after the dialog is shown
     private async Task InitializeAsync()
     {
+        if (typeof(T) == typeof(Doctor) &&
+            inputs.TryGetValue(nameof(Doctor.Specialization), out var specializationInput) &&
+            specializationInput is SpecializationComboBox specialization)
+        {
+            var names = await services.Overview.SpecializationsAsync(lifetime.Token);
+            if (IsDisposed) return;
+            specialization.LoadNames(names, ((Doctor)(object)entity).Specialization);
+        }
+
         var lookupFields = EditorFields.For(typeof(T))
             .Where(f => f.Kind is FieldKind.Patient or FieldKind.Doctor);
 
@@ -358,6 +375,8 @@ internal sealed class EntityEditor<T> : Form where T : Entity
 
                 ComboBox c when spec.Kind is FieldKind.Patient or FieldKind.Doctor
                     => (c.SelectedItem as LookupItem)?.Id ?? 0,
+
+                SpecializationComboBox c => c.ValidatedName(),
 
                 ComboBox c => c.SelectedItem?.ToString() ?? "",
 

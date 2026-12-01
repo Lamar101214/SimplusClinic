@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using SimplusClinic.Application;
 using SimplusClinic.Domain;
+using SimplusClinic.WinForms.Appointments;
 
 namespace SimplusClinic.WinForms;
 
